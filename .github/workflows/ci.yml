@@ -367,6 +367,34 @@ jobs:
       - name: Unit tests
         run: npm run test
 
+  unit-tests-windows-arm64:
+    needs: [check-changes]
+    if: needs.check-changes.outputs.should_run_tests == 'true'
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.ref || '' }}
+      - name: Initialize environment
+        uses: actions/setup-node@v5
+        with:
+          node-version: v24.13.1
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install npm 11.8.0
+        run: npm install -g npm@11.8.0
+      - name: Install node modules
+        run: bash scripts/npm-ci-retry.sh
+        env:
+          # Required for @vscode/ripgrep to download binaries without hitting GitHub API rate limits
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prep test server
+        run: cd testing/fake-llm-server && npm install && npm run build && cd -
+      - name: Unit tests
+        run: npm run test
+
   # Opt-in macOS-only regression tests for the safeStorage Keychain-identity bug
   # (issue #3837). This spec temporarily swaps the machine-global DEFAULT macOS
   # keychain to a throwaway one (safeStorage always uses the default keychain),

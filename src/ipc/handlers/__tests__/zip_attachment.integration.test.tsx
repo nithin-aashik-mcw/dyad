@@ -20,6 +20,7 @@ import {
 import { h } from "@/testing/hybrid.setup";
 import { cancelActiveStreamsForChat } from "@/ipc/handlers/chat_stream_handlers";
 import { buildZip } from "@/ipc/utils/zip/testing/zip_writer";
+import { isSandboxSupportedPlatform } from "@/ipc/utils/sandbox/execution";
 
 // Lets a test hold the turn just before or just after an extraction, e.g. to
 // press Stop at that point.
@@ -197,7 +198,10 @@ describe("zip attachment (integration)", () => {
     ).toBe(false);
   }, 60_000);
 
-  it("lets the agent read archive entries through read_file and the sandbox", async () => {
+  it("lets the agent read archive entries through read_file and the sandbox", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     const chatId = await harness.createChat();
     harness.mount({ chatId });
     attachProjectZip();

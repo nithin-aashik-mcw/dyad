@@ -22,6 +22,7 @@ import {
   type HybridChatHarness,
 } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
+import { isSandboxSupportedPlatform } from "@/ipc/utils/sandbox/execution";
 
 describe("local-agent default request (integration)", () => {
   let harness: HybridChatHarness;
@@ -97,7 +98,7 @@ describe("local-agent default request (integration)", () => {
       "copy_file",
       "delete_file",
       "enable_nitro",
-      "execute_sandbox_script",
+      ...(isSandboxSupportedPlatform() ? ["execute_sandbox_script"] : []),
       "explore_chat_history",
       "generate_image",
       "git_diff",

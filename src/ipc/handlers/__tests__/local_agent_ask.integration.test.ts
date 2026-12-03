@@ -26,6 +26,7 @@ import {
 import { h } from "@/testing/hybrid.setup";
 import { messages as messagesTable } from "@/db/schema";
 import { asc, eq } from "drizzle-orm";
+import { isSandboxSupportedPlatform } from "@/ipc/utils/sandbox/execution";
 
 describe("local-agent ask mode (integration)", () => {
   let harness: HybridChatHarness;
@@ -52,7 +53,8 @@ describe("local-agent ask mode (integration)", () => {
     await harness?.dispose();
   });
 
-  it("runs read-only tools (sandbox read of App.tsx)", async () => {
+  it("runs read-only tools (sandbox read of App.tsx)", async ({ skip }) => {
+    skip(!isSandboxSupportedPlatform());
     harness.mount();
     await waitFor(
       () => {
@@ -184,7 +186,7 @@ describe("local-agent ask mode (integration)", () => {
     const toolNames = tools.map((t) => t.function?.name ?? t.name).sort();
     // The exact read-only toolset the e2e request snapshot asserted.
     expect(toolNames).toEqual([
-      "execute_sandbox_script",
+      ...(isSandboxSupportedPlatform() ? ["execute_sandbox_script"] : []),
       "explore_chat_history",
       "git_diff",
       "git_log",

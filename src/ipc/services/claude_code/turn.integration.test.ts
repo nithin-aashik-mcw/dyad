@@ -20,6 +20,7 @@ import { writeSettings } from "@/main/settings";
 import { ipc } from "@/ipc/types";
 import type { McpToolDef } from "@/pro/main/ipc/handlers/local_agent/tools/mcp_type_defs";
 import { CLAUDE_TOOL_DESCRIPTION_LIMIT } from "./tool_description_overflow";
+import { isSandboxSupportedPlatform } from "@/ipc/utils/sandbox/execution";
 const calls = vi.hoisted(() => ({
   run: vi.fn(),
   operate: vi.fn(),
@@ -357,7 +358,10 @@ async function connectTools(turn: { mcpConfigPath: string }) {
   return client;
 }
 
-it("keeps third-party MCP tools visible when the sandbox description exceeds the CLI limit", async () => {
+it("keeps third-party MCP tools visible when the sandbox description exceeds the CLI limit", async ({
+  skip,
+}) => {
+  skip(!isSandboxSupportedPlatform());
   calls.mcpToolDefs = [
     {
       jsName: "stripe_create_customer",
