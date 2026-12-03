@@ -226,5 +226,8 @@
   "engines": {
     "node": ">=24 <26"
   },
+  "overrides": {
+    "@electron/rebuild": "^4.2.1"
+  },
   "productName": "dyad"
 }
