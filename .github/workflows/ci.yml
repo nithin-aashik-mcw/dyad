@@ -134,12 +134,12 @@ jobs:
       #   unit-tests-windows (Windows GitHub-hosted)
       #
       # All other authors:
-      #   - Build E2E artifacts and run E2E on GitHub-hosted macOS + Windows, 4 shards each.
+      #   - Build E2E artifacts and run E2E on GitHub-hosted macOS + Windows + Windows ARM64, 4 shards each.
       #   - Unit tests on GitHub-hosted macOS + Windows.
       #
-      #   build-e2e-artifacts (macOS)   ──> e2e-tests (macOS shards 1-4)    ──┐
-      #   build-e2e-artifacts (Windows) ──> e2e-tests (Windows shards 1-4)  ──┼──> merge-reports
-      #                                                                       ┘
+      #   build-e2e-artifacts (macOS)         ──> e2e-tests (macOS shards 1-4)          ──┐
+      #   build-e2e-artifacts (Windows)       ──> e2e-tests (Windows shards 1-4)        ──┼──> merge-reports
+      #   build-e2e-artifacts (Windows ARM64) ──> e2e-tests (Windows ARM64 shards 1-4)  ──┘
       #   unit-tests-macos (macOS GitHub-hosted)
       #   unit-tests-windows (Windows GitHub-hosted)
       - name: Set CI matrix
@@ -153,7 +153,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           else
             {
-              echo 'e2e_os=[{"name":"windows","image":"[\"windows-2022\"]"},{"name":"macos","image":"[\"macos-latest\"]"}]'
+              echo 'e2e_os=[{"name":"windows","image":"[\"windows-2022\"]"},{"name":"windows-arm64","image":"[\"windows-11-arm\"]"},{"name":"macos","image":"[\"macos-latest\"]"}]'
               echo 'e2e_shard=[1,2,3,4]'
               echo 'e2e_shard_total=[4]'
             } >> "$GITHUB_OUTPUT"
@@ -545,6 +545,8 @@ jobs:
           # Pilot two workers only on self-hosted macOS shards. Keep GitHub-hosted
           # macOS and Windows serial while preview-heavy specs shake out.
           PLAYWRIGHT_PARALLELISM: ${{ contains(matrix.os.image, 'self-hosted') && '2' || '1' }}
+          # Tags Windows ARM64 results so the summary can tell them apart from Windows x64.
+          PLAYWRIGHT_TAG: ${{ matrix.os.name == 'windows-arm64' && '@windows-arm64' || '' }}
         # You can add debug logging to make it easier to see what's failing
         # by adding "DEBUG=pw:browser" in front.
         # Use blob reporter for sharding and merge capabilities
