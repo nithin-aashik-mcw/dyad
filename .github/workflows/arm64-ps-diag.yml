@@ -39,11 +39,15 @@ jobs:
             for (let i = 0; i < 3; i++) { const s = Date.now(); spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Write-Output ok"], { env }); t.push(((Date.now() - s) / 1000).toFixed(2) + "s"); }
             console.log(`${label.padEnd(52)} ${t.join(", ")}`);
           };
-          run("image cache (as-is)", {});
-          run("PSModuleAnalysisCachePath unset (user default)", { PSModuleAnalysisCachePath: undefined });
-          run("PSModuleAnalysisCachePath = fresh temp file", { PSModuleAnalysisCachePath: `${process.env.RUNNER_TEMP}\\ModuleAnalysisCache` });
-          run("fresh temp file again (already warm)", { PSModuleAnalysisCachePath: `${process.env.RUNNER_TEMP}\\ModuleAnalysisCache` });
-          run("image cache again", {});
+          const parts = bashPath.split(";");
+          const az = parts[0], rest = parts.slice(1);
+          const runPath = (label, p) => run(label, { PSModulePath: p });
+          runPath("bash module path (as-is)", bashPath);
+          runPath("without the Azure entry", rest.join(";"));
+          runPath("Azure entry with single backslash", [az.replace("C:\\\\", "C:\\"), ...rest].join(";"));
+          runPath("Azure entry moved to the end", [...rest, az].join(";"));
+          runPath("System32 modules only", "C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules");
+          runPath("Azure entry + System32 only", [az, "C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules"].join(";"));
           '@ | Set-Content "$env:RUNNER_TEMP\t.js"
           node "$env:RUNNER_TEMP\t.js"
           "fresh cache file:"; Get-Item "$env:RUNNER_TEMP\ModuleAnalysisCache" -ErrorAction SilentlyContinue | Select Length, LastWriteTime | Format-List | Out-String
