@@ -14,52 +14,37 @@ jobs:
         with:
           node-version: v24.13.1
 
-      - name: Isolate the 22s with a cleared cache per variant
+      - name: Module analysis cache
         shell: pwsh
         run: |
-          $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-          $cacheDir = "$env:LOCALAPPDATA\Microsoft\Windows\PowerShell"
-          $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\system32\WindowsPowerShell\v1.0\Modules"
-          function Clear-Cache { Get-ChildItem $cacheDir -File -ErrorAction SilentlyContinue | Remove-Item -Force }
-          function Show-Cache { "   cache: " + ((Get-ChildItem $cacheDir -File -ErrorAction SilentlyContinue | % { "$($_.Name)($($_.Length))" }) -join ", ") }
-          function Time-Pwsh([string]$label, [string[]]$extra) {
-            Clear-Cache
-            $t = 1..3 | % { [math]::Round((Measure-Command { & $ps -NoLogo -NoProfile -NonInteractive @extra -Command "Write-Output ok" | Out-Null }).TotalSeconds, 2) }
-            "{0,-50} {1}" -f $label, (($t | % { "${_}s" }) -join ", "); Show-Cache
+          "PSModuleAnalysisCachePath=$env:PSModuleAnalysisCachePath"
+          [Environment]::GetEnvironmentVariable("PSModuleAnalysisCachePath", "Machine") | % { "Machine-level value: $_" }
+          if ($env:PSModuleAnalysisCachePath) {
+            Get-Item $env:PSModuleAnalysisCachePath -ErrorAction SilentlyContinue | Select FullName, Length, LastWriteTime, IsReadOnly | Format-List | Out-String
+            (Get-Acl (Split-Path $env:PSModuleAnalysisCachePath)).Access | ? { $_.IdentityReference -match 'Users|runneradmin|Everyone|Administrators' } | Select IdentityReference, FileSystemRights | Format-Table | Out-String
+            try { [IO.File]::Open($env:PSModuleAnalysisCachePath, 'Open', 'ReadWrite').Close(); "cache file is writable" } catch { "cache file NOT writable: $($_.Exception.Message)" }
           }
-          $node = @'
+
+      - name: Time from node with the bash module path
+        shell: pwsh
+        run: |
+          @'
           const { spawnSync } = require("child_process");
-          const ps = process.argv[2], extra = JSON.parse(process.argv[3]);
-          const t = [];
-          for (let i = 0; i < 3; i++) { const s = Date.now(); spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", ...extra, "-Command", "Write-Output ok"]); t.push(((Date.now() - s) / 1000).toFixed(2) + "s"); }
-          console.log(t.join(", "));
-          '@
-          Set-Content "$env:RUNNER_TEMP\n.js" $node
-          function Time-Node([string]$label, [string]$extraJson = "[]") {
-            Clear-Cache
-            $r = node "$env:RUNNER_TEMP\n.js" $ps $extraJson
-            "{0,-50} {1}" -f $label, $r; Show-Cache
-          }
-
-          "==== Initial cache"; Show-Cache
-          "AuthRoot policy:"; Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot" -ErrorAction SilentlyContinue | Format-List DisableRootAutoUpdate | Out-String
-
-          "==== Started from pwsh"
-          Time-Pwsh "baseline"
-          Time-Pwsh "-ExecutionPolicy Bypass" @("-ExecutionPolicy", "Bypass")
-          "==== Started from node (as the app does)"
-          Time-Node "baseline"
-          Time-Node "-ExecutionPolicy Bypass" '["-ExecutionPolicy","Bypass"]'
-
-          $wt = "HKCU:\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
-          New-Item $wt -Force | Out-Null; Set-ItemProperty $wt State 0x23e00 -Type DWord
-          "==== Authenticode revocation checks off"
-          Time-Pwsh "pwsh"
-          Time-Node "node"
-          Set-ItemProperty $wt State 0x23c00 -Type DWord
-
-          "==== Where the time goes (first call, cleared cache)"
-          Clear-Cache
-          $w = [Diagnostics.Stopwatch]::StartNew()
-          & $ps -NoLogo -NoProfile -NonInteractive -Command '$w=[Diagnostics.Stopwatch]::StartNew(); $null = Get-Command Write-Output; "Get-Command Write-Output: {0:N2}s" -f $w.Elapsed.TotalSeconds; $w.Restart(); $null = Get-Module -ListAvailable; "Get-Module -ListAvailable: {0:N2}s" -f $w.Elapsed.TotalSeconds'
-          "whole process: {0:N2}s" -f $w.Elapsed.TotalSeconds
+          const ps = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+          const bashPath = `C:\\\\Modules\\az_15.6.1;C:\\Users\\packer\\Documents\\WindowsPowerShell\\Modules;C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules;C:\\Program Files\\Microsoft SQL Server\\130\\Tools\\PowerShell\\Modules\\`;
+          const run = (label, extraEnv) => {
+            const env = { ...process.env, PSModulePath: bashPath, ...extraEnv };
+            for (const k of Object.keys(extraEnv)) if (extraEnv[k] === undefined) delete env[k];
+            const t = [];
+            for (let i = 0; i < 3; i++) { const s = Date.now(); spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "Write-Output ok"], { env }); t.push(((Date.now() - s) / 1000).toFixed(2) + "s"); }
+            console.log(`${label.padEnd(52)} ${t.join(", ")}`);
+          };
+          run("image cache (as-is)", {});
+          run("PSModuleAnalysisCachePath unset (user default)", { PSModuleAnalysisCachePath: undefined });
+          run("PSModuleAnalysisCachePath = fresh temp file", { PSModuleAnalysisCachePath: `${process.env.RUNNER_TEMP}\\ModuleAnalysisCache` });
+          run("fresh temp file again (already warm)", { PSModuleAnalysisCachePath: `${process.env.RUNNER_TEMP}\\ModuleAnalysisCache` });
+          run("image cache again", {});
+          '@ | Set-Content "$env:RUNNER_TEMP\t.js"
+          node "$env:RUNNER_TEMP\t.js"
+          "fresh cache file:"; Get-Item "$env:RUNNER_TEMP\ModuleAnalysisCache" -ErrorAction SilentlyContinue | Select Length, LastWriteTime | Format-List | Out-String
+          "image cache after:"; if ($env:PSModuleAnalysisCachePath) { Get-Item $env:PSModuleAnalysisCachePath -ErrorAction SilentlyContinue | Select Length, LastWriteTime | Format-List | Out-String }
