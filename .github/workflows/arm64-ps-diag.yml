@@ -1,0 +1,66 @@
+name: arm64-ps-diag
+
+on:
+  push:
+    branches: [arm64-ps-diag]
+  workflow_dispatch:
+
+jobs:
+  diag:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.13.1
+
+      - name: Diagnose Windows PowerShell startup
+        shell: pwsh
+        run: |
+          $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          function Time-It([string]$label, [scriptblock]$block, [int]$n = 3) {
+            $t = 1..$n | % { [math]::Round((Measure-Command $block).TotalSeconds, 2) }
+            $times = ($t | % { "${_}s" }) -join ", "
+            "{0,-55} {1}" -f $label, $times
+          }
+          function Time-All([string]$phase) {
+            "==== $phase"
+            Time-It "cmd /c exit (process creation)" { cmd /c exit }
+            Time-It "pwsh 7 -NoProfile exit" { pwsh -NoProfile -Command exit }
+            Time-It "powershell 5.1 -NoProfile exit" { & $ps -NoLogo -NoProfile -NonInteractive -Command exit }
+            Time-It "powershell 5.1 memory query" { & $ps -NoProfile -Command "Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | Out-Null" } 2
+            Time-It "node spawnSync powershell 5.1 exit" { node -e "require('child_process').spawnSync(process.argv[1], ['-NoLogo','-NoProfile','-NonInteractive','-Command','exit'])" $ps }
+          }
+
+          "==== Environment"
+          Get-CimInstance Win32_Processor | Select Name, NumberOfLogicalProcessors | Format-List
+          $info = '"PS {0} arch={1} 64bit={2} clr={3}" -f $PSVersionTable.PSVersion, $env:PROCESSOR_ARCHITECTURE, [Environment]::Is64BitProcess, $PSVersionTable.CLRVersion'
+          & $ps -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($info)))
+          Get-MpComputerStatus | Select AMRunningMode, RealTimeProtectionEnabled, BehaviorMonitorEnabled, IsTamperProtected | Format-List
+          (Get-MpPreference).ExclusionPath
+          "NativeImages folders:"; Get-ChildItem "$env:SystemRoot\assembly" -Directory -Filter "NativeImages*" | % { "{0} ({1} entries)" -f $_.Name, (Get-ChildItem $_.FullName -Directory).Count }
+          "Native image for System.Management.Automation:"; Get-ChildItem "$env:SystemRoot\assembly\NativeImages*\System.Mana*" -Directory -ErrorAction SilentlyContinue | % FullName
+          foreach ($fw in "Framework64", "FrameworkArm64") {
+            $ngen = "$env:SystemRoot\Microsoft.NET\$fw\v4.0.30319\ngen.exe"
+            if (Test-Path $ngen) { "$fw ngen queue:"; & $ngen queue status }
+          }
+          "CRL reachability:"; Time-It "GET crl.microsoft.com" { try { Invoke-WebRequest http://crl.microsoft.com/pki/crl/products/MicCodSigPCA_08-31-2010.crl -UseBasicParsing -TimeoutSec 30 | Out-Null } catch { $_.Exception.Message } } 1
+
+          Time-All "Baseline"
+
+          $wt = "HKCU:\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
+          New-Item $wt -Force | Out-Null
+          Set-ItemProperty $wt State 0x23e00 -Type DWord
+          Time-All "After disabling Authenticode revocation checks"
+          Set-ItemProperty $wt State 0x23c00 -Type DWord
+
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Continue
+          "RealTimeProtectionEnabled now: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
+          Time-All "After disabling Defender real-time protection"
+          Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Continue
+
+          foreach ($fw in "Framework64", "FrameworkArm64") {
+            $ngen = "$env:SystemRoot\Microsoft.NET\$fw\v4.0.30319\ngen.exe"
+            if (Test-Path $ngen) { "$fw ngen executeQueuedItems:"; Time-It "ngen executeQueuedItems" { & $ngen executeQueuedItems | Select-Object -Last 3 } 1 }
+          }
+          Time-All "After ngen executeQueuedItems"
