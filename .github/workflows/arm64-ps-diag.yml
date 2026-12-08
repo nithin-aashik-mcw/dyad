@@ -12,68 +12,59 @@ defaults:
 jobs:
   diag:
     runs-on: windows-11-arm
-    timeout-minutes: 75
+    timeout-minutes: 30
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-      - name: Initialize environment
-        uses: actions/setup-node@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: v24.13.1
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Install npm 11.8.0
-        run: npm install -g npm@11.8.0
-      - name: Install node modules
-        run: bash scripts/npm-ci-retry.sh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Prep test server
-        run: cd testing/fake-llm-server && npm install && npm run build && cd -
 
-      - name: Bash environment
-        run: |
-          file "$(command -v bash)" || true
-          echo "bash: $(command -v bash)  MSYSTEM=$MSYSTEM"
-          echo "TEMP=$TEMP TMP=$TMP HOME=$HOME"
-          echo "PSModulePath=$PSModulePath"
-          for i in 1 2 3; do s=$(date +%s%N); powershell.exe -NoLogo -NoProfile -NonInteractive -Command exit; e=$(date +%s%N); echo "powershell from bash: $(( (e - s) / 1000000 ))ms"; done
-
-      - name: Start pwsh sampler
+      - name: Write timing script
         shell: pwsh
         run: |
-          $script = @'
-          $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-          while ($true) {
-            $t = (Measure-Command { & $ps -NoLogo -NoProfile -NonInteractive -Command exit }).TotalSeconds
-            $cpu = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
-            $counts = Get-Process | Group-Object Name | ? { $_.Name -in 'powershell','node','WmiPrvSE','git','bash','MsMpEng' } | % { "$($_.Name)=$($_.Count)" }
-            "{0:HH:mm:ss} pwsh-ps={1:N2}s cpu={2}% [{3}]" -f (Get-Date), $t, $cpu, ($counts -join ' ') | Add-Content "$env:RUNNER_TEMP\sampler.log"
-            Start-Sleep 15
-          }
-          '@
-          Set-Content "$env:RUNNER_TEMP\sampler.ps1" $script
-          Start-Process pwsh -ArgumentList "-NoProfile", "-File", "$env:RUNNER_TEMP\sampler.ps1" -WindowStyle Hidden
+          @'
+          const { spawnSync } = require("child_process");
+          const ps = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+          const run = (label, command, env = process.env) => {
+            const times = [];
+            for (let i = 0; i < 3; i++) {
+              const start = Date.now();
+              spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], { env });
+              times.push(((Date.now() - start) / 1000).toFixed(2) + "s");
+            }
+            console.log(`${label.padEnd(48)} ${times.join(", ")}`);
+          };
+          const tag = process.argv[2];
+          console.log(`==== ${tag}`);
+          for (const k of ["PSModulePath", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP", "HOME", "PROCESSOR_ARCHITECTURE", "ComSpec", "SystemRoot", "windir"])
+            console.log(`${k}=${process.env[k] ?? "<unset>"}`);
+          run("exit", "exit");
+          run("Write-Output ok", "Write-Output ok");
+          run("Set-Content", "Set-Content $env:TEMP\\diag.txt done");
+          run("Get-CimInstance memory", "Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | Out-Null");
+          const { PSModulePath, ...noModulePath } = process.env;
+          run("Write-Output ok, PSModulePath unset", "Write-Output ok", noModulePath);
+          run("Set-Content, PSModulePath unset", "Set-Content $env:TEMP\\diag.txt done", noModulePath);
+          const sysOnly = { ...process.env, PSModulePath: `${process.env.SystemRoot}\\system32\\WindowsPowerShell\\v1.0\\Modules` };
+          run("Set-Content, PSModulePath=System32 only", "Set-Content $env:TEMP\\diag.txt done", sysOnly);
+          '@ | Set-Content "$env:RUNNER_TEMP\time-ps.js"
+          "Module analysis cache:"; Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\PowerShell" -ErrorAction SilentlyContinue | Select Name, Length, LastWriteTime | Format-Table -AutoSize | Out-String
+          "PSModulePath dirs:"; $env:PSModulePath -split ';' | % { "{0}  modules={1}" -f $_, (Get-ChildItem $_ -Directory -ErrorAction SilentlyContinue).Count }
 
-      - name: Unit tests (as CI, from bash)
-        continue-on-error: true
-        run: |
-          ( while true; do s=$(date +%s%N); powershell.exe -NoLogo -NoProfile -NonInteractive -Command exit; e=$(date +%s%N); echo "$(date +%T) bash-ps=$(( (e - s) / 1000000 ))ms" >> "$RUNNER_TEMP/bash-sampler.log"; sleep 15; done ) &
-          sampler=$!
-          npm run test > "$RUNNER_TEMP/test.log" 2>&1 || echo "npm run test exit $?"
-          kill $sampler || true
-          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" | grep -aE "^ +Test Files|^ +Tests +[0-9]|^ +Duration [0-9]|^ FAIL |^ +[✓×] .*[0-9]{4,}ms$|^ ❯ " | head -150
+      - name: From pwsh
+        shell: pwsh
+        run: node "$env:RUNNER_TEMP\time-ps.js" pwsh
 
-      - name: Upload test log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: arm64-test-log
-          path: ${{ runner.temp }}/*.log
+      - name: From bash
+        run: node "$RUNNER_TEMP/time-ps.js" bash
 
-      - name: Sampler logs
-        if: always()
+      - name: From pwsh again
+        shell: pwsh
+        run: node "$env:RUNNER_TEMP\time-ps.js" pwsh-again
+
+      - name: Environment diff (bash vs pwsh)
         shell: pwsh
         run: |
-          "==== bash sampler"; Get-Content "$env:RUNNER_TEMP\bash-sampler.log" -ErrorAction SilentlyContinue
-          "==== pwsh sampler"; Get-Content "$env:RUNNER_TEMP\sampler.log" -ErrorAction SilentlyContinue
+          $b = bash -c 'node -e "console.log(JSON.stringify(process.env))"' | ConvertFrom-Json
+          $p = node -e "console.log(JSON.stringify(process.env))" | ConvertFrom-Json
+          $keys = @($b.PSObject.Properties.Name) + @($p.PSObject.Properties.Name) | Sort-Object -Unique
+          foreach ($k in $keys) { $bv = $b.$k; $pv = $p.$k; if ($bv -ne $pv) { "{0}`n   bash: {1}`n   pwsh: {2}" -f $k, $bv, $pv } }
