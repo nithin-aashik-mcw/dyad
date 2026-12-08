@@ -10,50 +10,56 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 30
     steps:
-      - name: Find the slow step in Windows PowerShell module loading
+      - uses: actions/setup-node@v5
+        with:
+          node-version: v24.13.1
+
+      - name: Isolate the 22s with a cleared cache per variant
         shell: pwsh
         run: |
           $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-          # Use the module path Windows PowerShell gets outside pwsh (the slow case).
+          $cacheDir = "$env:LOCALAPPDATA\Microsoft\Windows\PowerShell"
           $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\system32\WindowsPowerShell\v1.0\Modules"
-          function Time-It([string]$label, [string[]]$psArgs) {
-            $t = 1..2 | % { [math]::Round((Measure-Command { & $ps -NoLogo -NoProfile -NonInteractive @psArgs | Out-Null }).TotalSeconds, 2) }
-            "{0,-58} {1}" -f $label, (($t | % { "${_}s" }) -join ", ")
+          function Clear-Cache { Get-ChildItem $cacheDir -File -ErrorAction SilentlyContinue | Remove-Item -Force }
+          function Show-Cache { "   cache: " + ((Get-ChildItem $cacheDir -File -ErrorAction SilentlyContinue | % { "$($_.Name)($($_.Length))" }) -join ", ") }
+          function Time-Pwsh([string]$label, [string[]]$extra) {
+            Clear-Cache
+            $t = 1..3 | % { [math]::Round((Measure-Command { & $ps -NoLogo -NoProfile -NonInteractive @extra -Command "Write-Output ok" | Out-Null }).TotalSeconds, 2) }
+            "{0,-50} {1}" -f $label, (($t | % { "${_}s" }) -join ", "); Show-Cache
           }
-          function Encoded([string]$s) { [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($s)) }
+          $node = @'
+          const { spawnSync } = require("child_process");
+          const ps = process.argv[2], extra = JSON.parse(process.argv[3]);
+          const t = [];
+          for (let i = 0; i < 3; i++) { const s = Date.now(); spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", ...extra, "-Command", "Write-Output ok"]); t.push(((Date.now() - s) / 1000).toFixed(2) + "s"); }
+          console.log(t.join(", "));
+          '@
+          Set-Content "$env:RUNNER_TEMP\n.js" $node
+          function Time-Node([string]$label, [string]$extraJson = "[]") {
+            Clear-Cache
+            $r = node "$env:RUNNER_TEMP\n.js" $ps $extraJson
+            "{0,-50} {1}" -f $label, $r; Show-Cache
+          }
 
-          "==== Settings"
-          & $ps -NoProfile -Command "Get-ExecutionPolicy -List | Out-String"
-          netsh winhttp show proxy
-          Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot" -ErrorAction SilentlyContinue | Select DisableRootAutoUpdate
+          "==== Initial cache"; Show-Cache
+          "AuthRoot policy:"; Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot" -ErrorAction SilentlyContinue | Format-List DisableRootAutoUpdate | Out-String
 
-          "==== Which module import is slow (inside one process)"
-          $inner = 'foreach ($m in "Microsoft.PowerShell.Utility","Microsoft.PowerShell.Management","Microsoft.PowerShell.Security","CimCmdlets") { $w = [Diagnostics.Stopwatch]::StartNew(); Import-Module $m; "{0,-40} {1:N2}s" -f $m, $w.Elapsed.TotalSeconds }'
-          & $ps -NoLogo -NoProfile -NonInteractive -EncodedCommand (Encoded $inner)
-
-          "==== Variants (Write-Output ok)"
-          Time-It "baseline" @("-Command", "Write-Output ok")
-          Time-It "-ExecutionPolicy Bypass" @("-ExecutionPolicy", "Bypass", "-Command", "Write-Output ok")
+          "==== Started from pwsh"
+          Time-Pwsh "baseline"
+          Time-Pwsh "-ExecutionPolicy Bypass" @("-ExecutionPolicy", "Bypass")
+          "==== Started from node (as the app does)"
+          Time-Node "baseline"
+          Time-Node "-ExecutionPolicy Bypass" '["-ExecutionPolicy","Bypass"]'
 
           $wt = "HKCU:\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
-          $old = (Get-ItemProperty $wt -ErrorAction SilentlyContinue).State
           New-Item $wt -Force | Out-Null; Set-ItemProperty $wt State 0x23e00 -Type DWord
-          Time-It "Authenticode revocation checks off" @("-Command", "Write-Output ok")
-          if ($old) { Set-ItemProperty $wt State $old -Type DWord } else { Remove-ItemProperty $wt State }
+          "==== Authenticode revocation checks off"
+          Time-Pwsh "pwsh"
+          Time-Node "node"
+          Set-ItemProperty $wt State 0x23c00 -Type DWord
 
-          $ar = "HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot"
-          New-Item $ar -Force | Out-Null; Set-ItemProperty $ar DisableRootAutoUpdate 1 -Type DWord
-          Time-It "Root certificate auto-update off" @("-Command", "Write-Output ok")
-          Remove-ItemProperty $ar DisableRootAutoUpdate
-
-          "==== Certificate URL reachability (CryptoAPI)"
-          $sig = Get-AuthenticodeSignature "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
-          "Utility.psd1 signature: $($sig.Status) by $($sig.SignerCertificate.Subject)"
-          $types = Get-AuthenticodeSignature "$env:SystemRoot\System32\WindowsPowerShell\v1.0\types.ps1xml"
-          "types.ps1xml signature: $($types.Status)"
-          $cert = $types.SignerCertificate
-          if ($cert) {
-            $w = [Diagnostics.Stopwatch]::StartNew()
-            certutil -urlfetch -verify ([IO.Path]::GetTempFileName() | % { [IO.File]::WriteAllBytes($_, $cert.RawData); $_ }) | Select-String -Pattern "Failed|Expired|Verified|Time:|http" | Select-Object -First 40 | % Line
-            "certutil -urlfetch -verify took {0:N2}s" -f $w.Elapsed.TotalSeconds
-          }
+          "==== Where the time goes (first call, cleared cache)"
+          Clear-Cache
+          $w = [Diagnostics.Stopwatch]::StartNew()
+          & $ps -NoLogo -NoProfile -NonInteractive -Command '$w=[Diagnostics.Stopwatch]::StartNew(); $null = Get-Command Write-Output; "Get-Command Write-Output: {0:N2}s" -f $w.Elapsed.TotalSeconds; $w.Restart(); $null = Get-Module -ListAvailable; "Get-Module -ListAvailable: {0:N2}s" -f $w.Elapsed.TotalSeconds'
+          "whole process: {0:N2}s" -f $w.Elapsed.TotalSeconds
