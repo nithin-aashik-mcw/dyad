@@ -1,4 +1,4 @@
-﻿name: arm64-ps-diag
+name: arm64-ps-diag
 
 on:
   push:
