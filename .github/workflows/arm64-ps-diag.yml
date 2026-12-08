@@ -62,7 +62,14 @@ jobs:
           sampler=$!
           npm run test > "$RUNNER_TEMP/test.log" 2>&1 || echo "npm run test exit $?"
           kill $sampler || true
-          grep -aE "Test Files|^ +Tests +[0-9]|^ +Duration |^ FAIL |Error: |^ . +(unit|integration) .*\(.*(failed|[0-9]{5}ms)" "$RUNNER_TEMP/test.log" | sed 's/\x1b\[[0-9;]*m//g' | head -80
+          sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/test.log" | grep -aE "^ +Test Files|^ +Tests +[0-9]|^ +Duration [0-9]|^ FAIL |^ +[✓×] .*[0-9]{4,}ms$|^ ❯ " | head -150
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-test-log
+          path: ${{ runner.temp }}/*.log
 
       - name: Sampler logs
         if: always()
