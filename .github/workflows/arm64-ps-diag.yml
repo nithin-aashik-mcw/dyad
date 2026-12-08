@@ -1,4 +1,4 @@
-name: arm64-ps-diag
+﻿name: arm64-ps-diag
 
 on:
   push:
@@ -53,10 +53,11 @@ jobs:
               $counts = Get-Process | Group-Object Name | ? { $_.Name -in 'powershell','node','WmiPrvSE','git','MsMpEng','pwsh','conhost' } | % { "$($_.Name)=$($_.Count)" }
               $top = Get-Process | Sort-Object CPU -Descending | Select-Object -First 6 | % { "{0}:{1:N0}s" -f $_.Name, $_.CPU }
               "{0:HH:mm:ss} ps={1:N2}s cpu={2}% freeMB={3:N0} [{4}] top=[{5}]" -f (Get-Date), $t, $cpu, ($mem.FreePhysicalMemory/1KB), ($counts -join ' '), ($top -join ' ') | Add-Content $log
-              Start-Sleep 20
+              Start-Sleep 15
             }
           }
-          npx vitest run 2>&1 | Select-String -Pattern 'Test Files|Tests  |Duration|FAIL' | % Line
+          npm run test *> "$env:RUNNER_TEMP\test.log"
+          Get-Content "$env:RUNNER_TEMP\test.log" | Select-String -Pattern 'Test Files|Tests  |Duration|FAIL|Error:|AssertionError|^ ❯ ' | % Line
           Stop-Job $sampler
           "==== Sampler"
           Get-Content $log
