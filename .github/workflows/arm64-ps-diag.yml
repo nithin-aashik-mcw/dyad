@@ -5,66 +5,55 @@ on:
     branches: [arm64-ps-diag]
   workflow_dispatch:
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
   diag:
     runs-on: windows-11-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/setup-node@v5
-        with:
-          node-version: v24.13.1
-
-      - name: Write timing script
+      - name: Find the slow step in Windows PowerShell module loading
         shell: pwsh
         run: |
-          @'
-          const { spawnSync } = require("child_process");
-          const ps = `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
-          const run = (label, command, env = process.env) => {
-            const times = [];
-            for (let i = 0; i < 3; i++) {
-              const start = Date.now();
-              spawnSync(ps, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command], { env });
-              times.push(((Date.now() - start) / 1000).toFixed(2) + "s");
-            }
-            console.log(`${label.padEnd(48)} ${times.join(", ")}`);
-          };
-          const tag = process.argv[2];
-          console.log(`==== ${tag}`);
-          for (const k of ["PSModulePath", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "TEMP", "TMP", "HOME", "PROCESSOR_ARCHITECTURE", "ComSpec", "SystemRoot", "windir"])
-            console.log(`${k}=${process.env[k] ?? "<unset>"}`);
-          run("exit", "exit");
-          run("Write-Output ok", "Write-Output ok");
-          run("Set-Content", "Set-Content $env:TEMP\\diag.txt done");
-          run("Get-CimInstance memory", "Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | Out-Null");
-          const { PSModulePath, ...noModulePath } = process.env;
-          run("Write-Output ok, PSModulePath unset", "Write-Output ok", noModulePath);
-          run("Set-Content, PSModulePath unset", "Set-Content $env:TEMP\\diag.txt done", noModulePath);
-          const sysOnly = { ...process.env, PSModulePath: `${process.env.SystemRoot}\\system32\\WindowsPowerShell\\v1.0\\Modules` };
-          run("Set-Content, PSModulePath=System32 only", "Set-Content $env:TEMP\\diag.txt done", sysOnly);
-          '@ | Set-Content "$env:RUNNER_TEMP\time-ps.js"
-          "Module analysis cache:"; Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\PowerShell" -ErrorAction SilentlyContinue | Select Name, Length, LastWriteTime | Format-Table -AutoSize | Out-String
-          "PSModulePath dirs:"; $env:PSModulePath -split ';' | % { "{0}  modules={1}" -f $_, (Get-ChildItem $_ -Directory -ErrorAction SilentlyContinue).Count }
+          $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+          # Use the module path Windows PowerShell gets outside pwsh (the slow case).
+          $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\system32\WindowsPowerShell\v1.0\Modules"
+          function Time-It([string]$label, [string[]]$psArgs) {
+            $t = 1..2 | % { [math]::Round((Measure-Command { & $ps -NoLogo -NoProfile -NonInteractive @psArgs | Out-Null }).TotalSeconds, 2) }
+            "{0,-58} {1}" -f $label, (($t | % { "${_}s" }) -join ", ")
+          }
+          function Encoded([string]$s) { [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($s)) }
 
-      - name: From pwsh
-        shell: pwsh
-        run: node "$env:RUNNER_TEMP\time-ps.js" pwsh
+          "==== Settings"
+          & $ps -NoProfile -Command "Get-ExecutionPolicy -List | Out-String"
+          netsh winhttp show proxy
+          Get-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot" -ErrorAction SilentlyContinue | Select DisableRootAutoUpdate
 
-      - name: From bash
-        run: node "$RUNNER_TEMP/time-ps.js" bash
+          "==== Which module import is slow (inside one process)"
+          $inner = 'foreach ($m in "Microsoft.PowerShell.Utility","Microsoft.PowerShell.Management","Microsoft.PowerShell.Security","CimCmdlets") { $w = [Diagnostics.Stopwatch]::StartNew(); Import-Module $m; "{0,-40} {1:N2}s" -f $m, $w.Elapsed.TotalSeconds }'
+          & $ps -NoLogo -NoProfile -NonInteractive -EncodedCommand (Encoded $inner)
 
-      - name: From pwsh again
-        shell: pwsh
-        run: node "$env:RUNNER_TEMP\time-ps.js" pwsh-again
+          "==== Variants (Write-Output ok)"
+          Time-It "baseline" @("-Command", "Write-Output ok")
+          Time-It "-ExecutionPolicy Bypass" @("-ExecutionPolicy", "Bypass", "-Command", "Write-Output ok")
 
-      - name: Environment diff (bash vs pwsh)
-        shell: pwsh
-        run: |
-          $b = bash -c 'node -e "console.log(JSON.stringify(process.env))"' | ConvertFrom-Json
-          $p = node -e "console.log(JSON.stringify(process.env))" | ConvertFrom-Json
-          $keys = @($b.PSObject.Properties.Name) + @($p.PSObject.Properties.Name) | Sort-Object -Unique
-          foreach ($k in $keys) { $bv = $b.$k; $pv = $p.$k; if ($bv -ne $pv) { "{0}`n   bash: {1}`n   pwsh: {2}" -f $k, $bv, $pv } }
+          $wt = "HKCU:\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
+          $old = (Get-ItemProperty $wt -ErrorAction SilentlyContinue).State
+          New-Item $wt -Force | Out-Null; Set-ItemProperty $wt State 0x23e00 -Type DWord
+          Time-It "Authenticode revocation checks off" @("-Command", "Write-Output ok")
+          if ($old) { Set-ItemProperty $wt State $old -Type DWord } else { Remove-ItemProperty $wt State }
+
+          $ar = "HKLM:\SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot"
+          New-Item $ar -Force | Out-Null; Set-ItemProperty $ar DisableRootAutoUpdate 1 -Type DWord
+          Time-It "Root certificate auto-update off" @("-Command", "Write-Output ok")
+          Remove-ItemProperty $ar DisableRootAutoUpdate
+
+          "==== Certificate URL reachability (CryptoAPI)"
+          $sig = Get-AuthenticodeSignature "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
+          "Utility.psd1 signature: $($sig.Status) by $($sig.SignerCertificate.Subject)"
+          $types = Get-AuthenticodeSignature "$env:SystemRoot\System32\WindowsPowerShell\v1.0\types.ps1xml"
+          "types.ps1xml signature: $($types.Status)"
+          $cert = $types.SignerCertificate
+          if ($cert) {
+            $w = [Diagnostics.Stopwatch]::StartNew()
+            certutil -urlfetch -verify ([IO.Path]::GetTempFileName() | % { [IO.File]::WriteAllBytes($_, $cert.RawData); $_ }) | Select-String -Pattern "Failed|Expired|Verified|Time:|http" | Select-Object -First 40 | % Line
+            "certutil -urlfetch -verify took {0:N2}s" -f $w.Elapsed.TotalSeconds
+          }
