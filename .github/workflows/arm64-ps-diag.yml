@@ -8,59 +8,55 @@ on:
 jobs:
   diag:
     runs-on: windows-11-arm
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
-      - uses: actions/setup-node@v5
+      - name: Checkout code
+        uses: actions/checkout@v5
+      - name: Initialize environment
+        uses: actions/setup-node@v5
         with:
-          node-version: 24.13.1
+          node-version: v24.13.1
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install npm 11.8.0
+        run: npm install -g npm@11.8.0
+      - name: Install node modules
+        run: bash scripts/npm-ci-retry.sh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prep test server
+        run: cd testing/fake-llm-server && npm install && npm run build && cd -
 
-      - name: Diagnose Windows PowerShell startup
+      - name: PowerShell start after setup
         shell: pwsh
         run: |
           $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-          function Time-It([string]$label, [scriptblock]$block, [int]$n = 3) {
-            $t = 1..$n | % { [math]::Round((Measure-Command $block).TotalSeconds, 2) }
-            $times = ($t | % { "${_}s" }) -join ", "
-            "{0,-55} {1}" -f $label, $times
+          1..3 | % { "powershell exit: {0:N2}s" -f (Measure-Command { & $ps -NoLogo -NoProfile -NonInteractive -Command exit }).TotalSeconds }
+
+      - name: Failing files alone
+        shell: pwsh
+        continue-on-error: true
+        run: npx vitest run src/pro/main/ipc/handlers/local_agent/tools/shell_process.test.ts src/utils/windows_resource_helper.test.ts src/pro/main/ipc/handlers/local_agent/tools/run_shell.spec.ts
+
+      - name: Full suite with PowerShell sampler
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $log = "$env:RUNNER_TEMP\sampler.log"
+          $sampler = Start-Job -ArgumentList $log -ScriptBlock {
+            param($log)
+            $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            while ($true) {
+              $t = (Measure-Command { & $ps -NoLogo -NoProfile -NonInteractive -Command exit }).TotalSeconds
+              $cpu = (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
+              $mem = Get-CimInstance Win32_OperatingSystem
+              $counts = Get-Process | Group-Object Name | ? { $_.Name -in 'powershell','node','WmiPrvSE','git','MsMpEng','pwsh','conhost' } | % { "$($_.Name)=$($_.Count)" }
+              $top = Get-Process | Sort-Object CPU -Descending | Select-Object -First 6 | % { "{0}:{1:N0}s" -f $_.Name, $_.CPU }
+              "{0:HH:mm:ss} ps={1:N2}s cpu={2}% freeMB={3:N0} [{4}] top=[{5}]" -f (Get-Date), $t, $cpu, ($mem.FreePhysicalMemory/1KB), ($counts -join ' '), ($top -join ' ') | Add-Content $log
+              Start-Sleep 20
+            }
           }
-          function Time-All([string]$phase) {
-            "==== $phase"
-            Time-It "cmd /c exit (process creation)" { cmd /c exit }
-            Time-It "pwsh 7 -NoProfile exit" { pwsh -NoProfile -Command exit }
-            Time-It "powershell 5.1 -NoProfile exit" { & $ps -NoLogo -NoProfile -NonInteractive -Command exit }
-            Time-It "powershell 5.1 memory query" { & $ps -NoProfile -Command "Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | Out-Null" } 2
-            Time-It "node spawnSync powershell 5.1 exit" { node -e "require('child_process').spawnSync(process.argv[1], ['-NoLogo','-NoProfile','-NonInteractive','-Command','exit'])" $ps }
-          }
-
-          "==== Environment"
-          Get-CimInstance Win32_Processor | Select Name, NumberOfLogicalProcessors | Format-List
-          $info = '"PS {0} arch={1} 64bit={2} clr={3}" -f $PSVersionTable.PSVersion, $env:PROCESSOR_ARCHITECTURE, [Environment]::Is64BitProcess, $PSVersionTable.CLRVersion'
-          & $ps -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($info)))
-          Get-MpComputerStatus | Select AMRunningMode, RealTimeProtectionEnabled, BehaviorMonitorEnabled, IsTamperProtected | Format-List
-          (Get-MpPreference).ExclusionPath
-          "NativeImages folders:"; Get-ChildItem "$env:SystemRoot\assembly" -Directory -Filter "NativeImages*" | % { "{0} ({1} entries)" -f $_.Name, (Get-ChildItem $_.FullName -Directory).Count }
-          "Native image for System.Management.Automation:"; Get-ChildItem "$env:SystemRoot\assembly\NativeImages*\System.Mana*" -Directory -ErrorAction SilentlyContinue | % FullName
-          foreach ($fw in "Framework64", "FrameworkArm64") {
-            $ngen = "$env:SystemRoot\Microsoft.NET\$fw\v4.0.30319\ngen.exe"
-            if (Test-Path $ngen) { "$fw ngen queue:"; & $ngen queue status }
-          }
-          "CRL reachability:"; Time-It "GET crl.microsoft.com" { try { Invoke-WebRequest http://crl.microsoft.com/pki/crl/products/MicCodSigPCA_08-31-2010.crl -UseBasicParsing -TimeoutSec 30 | Out-Null } catch { $_.Exception.Message } } 1
-
-          Time-All "Baseline"
-
-          $wt = "HKCU:\Software\Microsoft\Windows\CurrentVersion\WinTrust\Trust Providers\Software Publishing"
-          New-Item $wt -Force | Out-Null
-          Set-ItemProperty $wt State 0x23e00 -Type DWord
-          Time-All "After disabling Authenticode revocation checks"
-          Set-ItemProperty $wt State 0x23c00 -Type DWord
-
-          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Continue
-          "RealTimeProtectionEnabled now: $((Get-MpComputerStatus).RealTimeProtectionEnabled)"
-          Time-All "After disabling Defender real-time protection"
-          Set-MpPreference -DisableRealtimeMonitoring $false -ErrorAction Continue
-
-          foreach ($fw in "Framework64", "FrameworkArm64") {
-            $ngen = "$env:SystemRoot\Microsoft.NET\$fw\v4.0.30319\ngen.exe"
-            if (Test-Path $ngen) { "$fw ngen executeQueuedItems:"; Time-It "ngen executeQueuedItems" { & $ngen executeQueuedItems | Select-Object -Last 3 } 1 }
-          }
-          Time-All "After ngen executeQueuedItems"
+          npx vitest run 2>&1 | Select-String -Pattern 'Test Files|Tests  |Duration|FAIL' | % Line
+          Stop-Job $sampler
+          "==== Sampler"
+          Get-Content $log
