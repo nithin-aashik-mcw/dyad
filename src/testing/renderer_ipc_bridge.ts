@@ -413,7 +413,12 @@ export function installRendererIpcBridge(
         `handler at teardown is a real bug — do not close the db under it.`,
     );
 
-  const settleInFlight = async (timeoutMs = 5_000): Promise<void> => {
+  const settleInFlight = async (
+    // Outlasts the Windows resource helper's 15s cold start on Windows ARM64.
+    timeoutMs = process.platform === "win32" && process.arch === "arm64"
+      ? 20_000
+      : 5_000,
+  ): Promise<void> => {
     const deadline = Date.now() + timeoutMs;
     // A settling invoke can schedule follow-up invokes (a query's onSuccess,
     // a dependent query), so drain repeatedly until the set stays empty for a

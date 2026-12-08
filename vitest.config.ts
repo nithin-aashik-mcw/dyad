@@ -33,12 +33,15 @@ const hybridIntegrationTests = ["src/**/*.integration.test.{ts,tsx}"];
 // enough parallelism for throughput while reserving capacity for subprocesses
 // and the fake services each worker launches.
 const maxTestWorkers = Math.max(1, Math.min(4, availableParallelism() - 1));
+// Windows PowerShell starts slowly on the windows-11-arm CI runner.
+const isWindowsArm64 = process.platform === "win32" && process.arch === "arm64";
 
 export default defineConfig({
   plugins: [react()],
   test: {
     globals: true,
     maxWorkers: maxTestWorkers,
+    ...(isWindowsArm64 ? { testTimeout: 30_000, hookTimeout: 30_000 } : {}),
     onConsoleLog(log, _type) {
       // Suppress known noisy logs while allowing useful debugging output
       for (const pattern of noisyConsolePatterns) {

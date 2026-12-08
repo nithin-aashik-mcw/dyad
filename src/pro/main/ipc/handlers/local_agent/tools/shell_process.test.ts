@@ -49,7 +49,7 @@ describe("shell process", () => {
     const result = await runShellProcess({
       command,
       cwd: process.cwd(),
-      timeoutMs: 5000,
+      timeoutMs: 20_000,
       onOutput: vi.fn(),
     });
     expect(result.code).toBe(7);
@@ -75,7 +75,7 @@ describe("shell process", () => {
     const result = await runShellProcess({
       command,
       cwd: process.cwd(),
-      timeoutMs: 5000,
+      timeoutMs: 20_000,
       onOutput: vi.fn(),
     });
     expect(result.truncated).toBe(true);
@@ -140,7 +140,7 @@ it.skipIf(process.platform !== "win32")(
       const result = await runShellProcess({
         command: `& '${nodePath}' -e 'process.stderr.write("warning\\n"); process.exit(${code});'\nWrite-Output 'continued'`,
         cwd: process.cwd(),
-        timeoutMs: 10000,
+        timeoutMs: 20_000,
         onOutput: vi.fn(),
       });
       expect(result.stdout).toContain("continued");
@@ -207,12 +207,12 @@ it.skipIf(process.platform !== "win32")(
       const result = await runShellProcess({
         command,
         cwd: process.cwd(),
-        timeoutMs: 10000,
+        timeoutMs: 20_000,
         onOutput: vi.fn(),
       });
       expect(result.code).toBe(code);
       expect(result.status).toBe(code === 0 ? "completed" : "failed");
     }
   },
-  30_000,
+  90_000,
 );
