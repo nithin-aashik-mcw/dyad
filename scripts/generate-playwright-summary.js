@@ -4,6 +4,8 @@
 const fs = require("fs");
 const path = require("path");
 
+const WINDOWS_ARM64_TAG = "windows-arm64";
+
 // Strip ANSI escape codes from terminal output
 function stripAnsi(str) {
   if (!str) return str;
@@ -47,7 +49,7 @@ function detectOsFromPath(p) {
     return "macOS";
   }
   if (p.includes("win32") || p.includes("windows")) {
-    return "Windows";
+    return p.includes("arm64") ? "Windows ARM64" : "Windows";
   }
   return null;
 }
@@ -58,7 +60,7 @@ function normalizeMetadataOs(rawOs) {
     return "macOS";
   }
   if (os.includes("win32") || os.includes("windows")) {
-    return "Windows";
+    return os.includes("arm64") ? "Windows ARM64" : "Windows";
   }
   return null;
 }
@@ -93,6 +95,7 @@ function detectMissingShards(blobFiles) {
   const shardStateByOs = {
     macOS: { found: new Set(), expected: 0 },
     Windows: { found: new Set(), expected: 0 },
+    "Windows ARM64": { found: new Set(), expected: 0 },
   };
 
   for (const file of blobFiles) {
@@ -123,27 +126,18 @@ function detectMissingShards(blobFiles) {
     }
   }
 
-  const macosFound = shardStateByOs.macOS.found.size;
-  const windowsFound = shardStateByOs.Windows.found.size;
-  const macosExpected = shardStateByOs.macOS.expected;
-  const windowsExpected = shardStateByOs.Windows.expected;
-  const macosMissing = Math.max(0, macosExpected - macosFound);
-  const windowsMissing = Math.max(0, windowsExpected - windowsFound);
+  const counts = {};
+  for (const [os, state] of Object.entries(shardStateByOs)) {
+    counts[os] = {
+      found: state.found.size,
+      expected: state.expected,
+      missing: Math.max(0, state.expected - state.found.size),
+    };
+  }
 
   return {
-    counts: {
-      macos: {
-        found: macosFound,
-        expected: macosExpected,
-        missing: macosMissing,
-      },
-      windows: {
-        found: windowsFound,
-        expected: windowsExpected,
-        missing: windowsMissing,
-      },
-    },
-    hasMissing: macosMissing > 0 || windowsMissing > 0,
+    counts,
+    hasMissing: Object.values(counts).some((count) => count.missing > 0),
   };
 }
 
@@ -168,6 +162,10 @@ function detectOperatingSystemsFromReport(report) {
   function traverseSuites(suites = []) {
     for (const suite of suites) {
       for (const spec of suite.specs || []) {
+        if (spec.tags?.includes(WINDOWS_ARM64_TAG)) {
+          detected.add("Windows ARM64");
+          continue;
+        }
         for (const test of spec.tests || []) {
           for (const result of test.results || []) {
             for (const attachment of result.attachments || []) {
@@ -233,6 +231,9 @@ async function run({ github, context, core }) {
   const hasWindows = blobFiles.some(
     (f) => detectOsFromPath(f.toLowerCase()) === "Windows",
   );
+  const hasWindowsArm64 = blobFiles.some(
+    (f) => detectOsFromPath(f.toLowerCase()) === "Windows ARM64",
+  );
 
   // Check for missing shards
   const { counts: shardCounts, hasMissing } = detectMissingShards(blobFiles);
@@ -241,6 +242,7 @@ async function run({ github, context, core }) {
   const resultsByOs = {};
   if (hasMacOS) ensureOsBucket(resultsByOs, "macOS");
   if (hasWindows) ensureOsBucket(resultsByOs, "Windows");
+  if (hasWindowsArm64) ensureOsBucket(resultsByOs, "Windows ARM64");
 
   if (Object.keys(resultsByOs).length === 0) {
     const detected = detectOperatingSystemsFromReport(report);
@@ -268,8 +270,11 @@ async function run({ github, context, core }) {
           const finalResult = results[results.length - 1];
 
           // Determine OS from attachments in any result (they contain platform paths)
-          let os = null;
+          let os = spec.tags?.includes(WINDOWS_ARM64_TAG)
+            ? "Windows ARM64"
+            : null;
           for (const result of results) {
+            if (os) break;
             for (const att of result.attachments || []) {
               const p = att.path || "";
               if (p.includes("darwin") || p.includes("macos")) {
@@ -299,10 +304,13 @@ async function run({ github, context, core }) {
           }
 
           // If we still don't know, assign to both (will be roughly split)
+          const untaggedOs = Object.keys(resultsByOs).filter(
+            (key) => key !== "Windows ARM64",
+          );
           const osTargets = os
             ? [os]
-            : Object.keys(resultsByOs).length > 0
-              ? Object.keys(resultsByOs)
+            : untaggedOs.length > 0
+              ? untaggedOs
               : ["macOS", "Windows"];
 
           // Check if this is a flaky test (passed eventually but had prior failures)
@@ -377,11 +385,10 @@ async function run({ github, context, core }) {
     comment += "### ⚠️ WARNING: Missing Test Shards!\n\n";
     comment +=
       "Some test shards did not report results. This may indicate CI failures or timeouts.\n\n";
-    if (shardCounts.macos.missing > 0) {
-      comment += `- 🍎 **macOS**: found ${shardCounts.macos.found}/${shardCounts.macos.expected} shards (${shardCounts.macos.missing} missing)\n`;
-    }
-    if (shardCounts.windows.missing > 0) {
-      comment += `- 🪟 **Windows**: found ${shardCounts.windows.found}/${shardCounts.windows.expected} shards (${shardCounts.windows.missing} missing)\n`;
+    for (const [os, count] of Object.entries(shardCounts)) {
+      if (count.missing === 0) continue;
+      const emoji = os === "macOS" ? "🍎" : "🪟";
+      comment += `- ${emoji} **${os}**: found ${count.found}/${count.expected} shards (${count.missing} missing)\n`;
     }
     comment += "\n";
   }

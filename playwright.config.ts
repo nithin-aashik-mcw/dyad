@@ -40,6 +40,7 @@ const config: PlaywrightTestConfig = {
     10,
   ),
   timeout: process.env.CI ? 180_000 : 75_000,
+  tag: process.env.PLAYWRIGHT_TAG || undefined,
   // Use a custom snapshot path template because Playwright's default
   // is platform-specific which isn't necessary for Dyad e2e tests
   // which should be platform agnostic (we don't do screenshots; only textual diffs).
@@ -56,7 +57,7 @@ const config: PlaywrightTestConfig = {
           {
             // Speculatively fix https://github.com/actions/download-artifact/issues/298#issuecomment-2016075998
             // by using a timestamp in the filename
-            outputFile: `./blob-report/report-${os.platform()}-${timestamp}.zip`,
+            outputFile: `./blob-report/report-${os.platform()}-${os.arch()}-${timestamp}.zip`,
           },
         ],
       ]
