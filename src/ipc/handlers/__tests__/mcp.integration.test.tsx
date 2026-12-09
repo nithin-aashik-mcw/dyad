@@ -12,6 +12,7 @@ import {
   type HybridChatHarness,
 } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
+import { isSandboxSupportedPlatform } from "@/ipc/utils/sandbox/execution";
 
 describe("MCP chat flows (integration)", () => {
   let harness: HybridChatHarness;
@@ -60,7 +61,10 @@ describe("MCP chat flows (integration)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Allow once" }));
   }
 
-  it("auto-approves safe MCP host-function calls in local-agent mode", async () => {
+  it("auto-approves safe MCP host-function calls in local-agent mode", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     await ipc.settings.setUserSettings({ autoApproveSafeMcpTools: true });
     await harness.mcp.addStdioServer();
     const chatId = await mountChat();
@@ -78,7 +82,10 @@ describe("MCP chat flows (integration)", () => {
     expect(screen.getByText(/The sum of 5 and 3 is 8/)).toBeTruthy();
   }, 60_000);
 
-  it("asks for destructive MCP host-function calls after classifier review", async () => {
+  it("asks for destructive MCP host-function calls after classifier review", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     await ipc.settings.setUserSettings({ autoApproveSafeMcpTools: true });
     await harness.mcp.addStdioServer();
     const chatId = await mountChat();
@@ -97,7 +104,10 @@ describe("MCP chat flows (integration)", () => {
     await streamEnd;
   }, 60_000);
 
-  it("asks for safe MCP calls when auto-approval is disabled", async () => {
+  it("asks for safe MCP calls when auto-approval is disabled", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     await harness.mcp.addStdioServer();
     const chatId = await mountChat();
 
@@ -133,7 +143,10 @@ describe("MCP chat flows (integration)", () => {
     expect(screen.getByText(/The sum of 5 and 3 is 8/)).toBeTruthy();
   }, 60_000);
 
-  it("lets the user approve while MCP auto-consent classification is pending", async () => {
+  it("lets the user approve while MCP auto-consent classification is pending", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     await ipc.settings.setUserSettings({ autoApproveSafeMcpTools: true });
     await harness.mcp.addStdioServer();
     const chatId = await mountChat();
@@ -152,7 +165,10 @@ describe("MCP chat flows (integration)", () => {
     );
   }, 60_000);
 
-  it("bounds large MCP payloads in the transcript but passes them through whole", async () => {
+  it("bounds large MCP payloads in the transcript but passes them through whole", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     await ipc.settings.setUserSettings({ autoApproveSafeMcpTools: true });
     await harness.mcp.addStdioServer();
     const chatId = await mountChat();
@@ -182,7 +198,10 @@ describe("MCP chat flows (integration)", () => {
     expect(screen.getByText(/was cut before the agent got it/)).toBeTruthy();
   }, 90_000);
 
-  it("renders MCP tool search cards in local-agent search mode", async () => {
+  it("renders MCP tool search cards in local-agent search mode", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     const previousThreshold = process.env.DYAD_MCP_INLINE_TOKEN_THRESHOLD;
     process.env.DYAD_MCP_INLINE_TOKEN_THRESHOLD = "0";
     try {
@@ -207,7 +226,10 @@ describe("MCP chat flows (integration)", () => {
     }
   }, 60_000);
 
-  it("renders MCP tool schema cards in local-agent search mode", async () => {
+  it("renders MCP tool schema cards in local-agent search mode", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     const previousThreshold = process.env.DYAD_MCP_INLINE_TOKEN_THRESHOLD;
     process.env.DYAD_MCP_INLINE_TOKEN_THRESHOLD = "0";
     try {

@@ -9,6 +9,7 @@ import {
   type HybridChatHarness,
 } from "@/testing/hybrid_chat_harness";
 import { h } from "@/testing/hybrid.setup";
+import { isSandboxSupportedPlatform } from "@/ipc/utils/sandbox/execution";
 
 function buildLargeLog(): string {
   const lines = Array.from(
@@ -44,7 +45,10 @@ describe("local-agent large attachment (integration)", () => {
     await harness?.dispose();
   });
 
-  it("reads a large chat-context attachment from MustardScript", async () => {
+  it("reads a large chat-context attachment from MustardScript", async ({
+    skip,
+  }) => {
+    skip(!isSandboxSupportedPlatform());
     const chatId = await harness.createChat();
     harness.mount({ chatId });
 

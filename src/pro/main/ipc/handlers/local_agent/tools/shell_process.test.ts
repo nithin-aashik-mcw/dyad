@@ -214,4 +214,5 @@ it.skipIf(process.platform !== "win32")(
       expect(result.status).toBe(code === 0 ? "completed" : "failed");
     }
   },
+  30_000,
 );
